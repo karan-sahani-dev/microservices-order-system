@@ -473,7 +473,7 @@ Prerequisites: Java 17 and Docker Desktop with Docker Compose. Run these command
 .\order-service\mvnw.cmd -f notification-service/pom.xml clean package -DskipTests
 
 docker build -t order-service:day15 ./order-service
-docker build -t inventory-service:day16 ./inventory-service
+docker build -t inventory-service:day18 ./inventory-service
 docker build -t api-gateway:day16 ./api-gateway
 docker build -t notification-service:day16 ./notification-service
 ```
@@ -524,7 +524,7 @@ The database and user setup is a one-time step for a fresh MySQL volume.
 Kafka topic auto-creation is disabled. Create the topics before starting the applications:
 
 ```powershell
-foreach ($topic in @('order-placed', 'inventory-reserved', 'inventory-rejected')) {
+foreach ($topic in @('order-placed', 'inventory-reserved', 'inventory-rejected', 'order-placed.DLT')) {
     docker compose -p microservices-day16 exec kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:19092 --create --if-not-exists --topic $topic --partitions 3 --replication-factor 1
     if ($LASTEXITCODE -ne 0) { break }
 }
@@ -581,3 +581,71 @@ To stop the stack while keeping its named volumes:
 ```powershell
 docker compose -p microservices-day16 down
 ```
+
+## Day 17–18 — Retry Classification and Dead Letter Topic
+
+inventory-service no longer retries every failure forever. Failures are
+classified, and records that can never succeed move to a Dead Letter
+Topic (DLT) so the partition keeps moving.
+
+### Retry Policy
+
+| Failure | Examples | Behaviour |
+|---|---|---|
+| Invalid JSON | `JacksonException` | Sent to DLT immediately |
+| Event validation failure | `ConstraintViolationException` | Sent to DLT immediately |
+| Invalid or conflicting order details | `IllegalArgumentException` | Sent to DLT immediately |
+| Anything else (MySQL down, Kafka publish timeout) | `DataAccessException`, `ExecutionException` | Retried with exponential backoff: 2s, 4s, 8s … capped at 30s; sent to DLT after ~5 minutes |
+
+Configuration (`inventory-service/application.properties`):
+
+- `app.kafka.retry.initial-interval-ms=2000`
+- `app.kafka.retry.multiplier=2.0`
+- `app.kafka.retry.max-interval-ms=30000`
+- `app.kafka.retry.max-elapsed-ms=300000`
+
+### Dead Letter Topic
+
+- Failed `order-placed` records go to `order-placed.DLT`, keeping the
+  original partition number, so the DLT needs at least 3 partitions.
+- The original message is stored unchanged as plain text (a dedicated
+  `StringSerializer` template avoids double JSON encoding).
+- Spring Kafka adds `kafka_dlt-*` headers with the original topic,
+  partition, offset and exception details.
+- If the DLT cannot be written (for example Kafka is down), the record is
+  not committed and is retried instead of being lost.
+
+Create the topic on an existing stack:
+
+    docker compose -p microservices-day16 exec kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:19092 --create --if-not-exists --topic order-placed.DLT --partitions 3 --replication-factor 1
+
+Inspect DLT records with headers:
+
+    docker compose -p microservices-day16 exec kafka /opt/kafka/bin/kafka-console-consumer.sh --bootstrap-server kafka:19092 --topic order-placed.DLT --from-beginning --property print.key=true --property print.headers=true
+
+### Manual Verification
+
+Verified locally with `inventory-service:day18` on the Compose stack.
+
+| Scenario | Observed result |
+|---|---|
+| Normal order (order 7, product 303) | `PENDING`, then `CONFIRMED`; reserved stock 7 → 8 |
+| Invalid JSON (`not-json`) on `order-placed` | In `order-placed.DLT` immediately, no retries; stored as plain text with `kafka_dlt-*` headers |
+| Negative `orderId` | In DLT immediately (`ConstraintViolationException`) |
+| Replay of order 7 with quantity 99 | In DLT immediately (`IllegalArgumentException`); stock unchanged; order stayed `CONFIRMED` |
+| Each DLT record | Kept its original partition number and key |
+| MySQL stopped ~80s while order 7 was replayed | Retried during the outage; processed after MySQL restarted; not added to DLT; stock not reserved again |
+
+Note: notification-service (still unlimited retries) blocked on the poison
+records during this test. It was stopped, its `order-placed` offsets for
+partitions 0 and 2 were reset to latest, and it caught up with zero lag.
+
+### Limitations
+
+- Only inventory-service uses a DLT. order-service and
+  notification-service still retry every failure without limit
+  (planned for Day 19).
+- Records in the DLT are not replayed automatically; replay is a manual
+  operational step.
+- A temporary outage longer than ~5 minutes still moves valid orders to
+  the DLT, and those orders remain `PENDING` until replayed.

@@ -34,7 +34,7 @@ services:
     ports:
       - "127.0.0.1:8081:8081"
   inventory-service:
-    image: inventory-service:day16
+    image: inventory-service:day18
     environment:
       SPRING_DATASOURCE_URL: jdbc:mysql://mysql:3306/inventory_db
       SPRING_DATASOURCE_USERNAME: inventory_user
