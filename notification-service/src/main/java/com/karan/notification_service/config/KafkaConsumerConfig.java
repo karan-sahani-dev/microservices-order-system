@@ -1,23 +1,82 @@
 package com.karan.notification_service.config;
+
+import jakarta.validation.ConstraintViolationException;
+import lombok.extern.slf4j.Slf4j;
+import org.apache.kafka.clients.producer.ProducerConfig;
+import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.serialization.StringSerializer;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.core.NestedExceptionUtils;
+import org.springframework.kafka.core.KafkaTemplate;
+import org.springframework.kafka.core.ProducerFactory;
+import org.springframework.kafka.listener.DeadLetterPublishingRecoverer;
 import org.springframework.kafka.listener.DefaultErrorHandler;
-import org.springframework.util.backoff.FixedBackOff;
+import org.springframework.util.backoff.ExponentialBackOff;
+import tools.jackson.core.JacksonException;
 
-import java.util.Collections;
+import java.util.Map;
 
+@Slf4j
 @Configuration
 public class KafkaConsumerConfig {
+
     @Bean
     public DefaultErrorHandler kafkaErrorHandler(
-            @Value("${app.kafka.retry-backoff-ms}") long retryBackoffMs
-    ) {
-        FixedBackOff backOff = new FixedBackOff(retryBackoffMs ,
-                FixedBackOff.UNLIMITED_ATTEMPTS);
+            ProducerFactory<String, Object> producerFactory,
+            @Value("${app.kafka.retry.initial-interval-ms}") long initialIntervalMs,
+            @Value("${app.kafka.retry.multiplier}") double multiplier,
+            @Value("${app.kafka.retry.max-interval-ms}") long maxIntervalMs,
+            @Value("${app.kafka.retry.max-elapsed-ms}") long maxElapsedMs) {
 
-        DefaultErrorHandler errorHandler = new DefaultErrorHandler(backOff);
-        errorHandler.setClassifications(Collections.emptyMap(),true);
+        // Original String message DLT mein bina re-encoding ke jayega.
+        KafkaTemplate<String, Object> dltTemplate = new KafkaTemplate<>(
+                producerFactory.copyWithConfigurationOverride(Map.of(
+                        ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG,
+                        StringSerializer.class
+                ))
+        );
+
+        // Failed record ko DLT ke same partition mein bhejo.
+        // DLT topic shared hai; kafka_dlt-original-consumer-group header
+        // batata hai ki kis service mein failure hua.
+        var recoverer = new DeadLetterPublishingRecoverer(
+                dltTemplate,
+                (record, exception) -> {
+                    log.warn(
+                            "Sending record to DLT: topic={}, partition={}, offset={}, key={}, reason={}",
+                            record.topic(),
+                            record.partition(),
+                            record.offset(),
+                            record.key(),
+                            NestedExceptionUtils.getMostSpecificCause(exception).getMessage()
+                    );
+                    return new TopicPartition(
+                            record.topic() + ".DLT",
+                            record.partition()
+                    );
+                }
+        );
+
+        // DLT publish fail ho toh record lose nahi hoga; dobara retry hoga.
+        recoverer.setFailIfSendResultIsError(true);
+
+        // Temporary failures ke liye badhta hua delay: 2s, 4s, 8s ... max 30s.
+        ExponentialBackOff backOff =
+                new ExponentialBackOff(initialIntervalMs, multiplier);
+        backOff.setMaxInterval(maxIntervalMs);
+        backOff.setMaxElapsedTime(maxElapsedMs);
+
+        var errorHandler = new DefaultErrorHandler(recoverer, backOff);
+
+        // Invalid JSON ya validation failure: retry se theek nahi hoga.
+        errorHandler.addNotRetryableExceptions(
+                JacksonException.class,
+                ConstraintViolationException.class,
+                IllegalArgumentException.class
+        );
+
         return errorHandler;
     }
 }

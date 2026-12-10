@@ -1,5 +1,7 @@
 package com.karan.order_service.entity;
 
+import com.karan.order_service.exception.OrderStatusConflictException;
+
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.EnumType;
@@ -74,7 +76,7 @@ public class Order {
 
         // Final outcome ko opposite outcome se overwrite nahi karenge
         if (status != OrderStatus.PENDING) {
-            throw new IllegalStateException(
+            throw new OrderStatusConflictException(
                     "Cannot change order " + id
                             + " from " + status
                             + " to " + targetStatus

@@ -3,6 +3,7 @@ package com.karan.order_service.service;
 import com.karan.order_service.entity.Order;
 import com.karan.order_service.event.InventoryRejectedEvent;
 import com.karan.order_service.event.InventoryReservedEvent;
+import com.karan.order_service.exception.OrderNotYetAvailableException;
 import com.karan.order_service.repository.OrderRepository;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
@@ -49,9 +50,7 @@ public class OrderOutcomeService {
             Long userId) {
 
         Order order = orderRepository.findByIdForUpdate(orderId)
-                .orElseThrow(() -> new IllegalStateException(
-                        "Order not available yet: " + orderId
-                ));
+                .orElseThrow(() -> new OrderNotYetAvailableException(orderId));
 
         boolean sameDetails =
                 Objects.equals(order.getProductId(), productId)

@@ -472,10 +472,10 @@ Prerequisites: Java 17 and Docker Desktop with Docker Compose. Run these command
 .\order-service\mvnw.cmd -f api-gateway/pom.xml clean package -DskipTests
 .\order-service\mvnw.cmd -f notification-service/pom.xml clean package -DskipTests
 
-docker build -t order-service:day15 ./order-service
-docker build -t inventory-service:day18 ./inventory-service
+docker build -t order-service:day19 ./order-service
+docker build -t inventory-service:day19 ./inventory-service
 docker build -t api-gateway:day16 ./api-gateway
-docker build -t notification-service:day16 ./notification-service
+docker build -t notification-service:day19 ./notification-service
 ```
 
 The image tags match `docker-compose.yml`. Each Dockerfile copies the JAR built by Maven.
@@ -524,7 +524,7 @@ The database and user setup is a one-time step for a fresh MySQL volume.
 Kafka topic auto-creation is disabled. Create the topics before starting the applications:
 
 ```powershell
-foreach ($topic in @('order-placed', 'inventory-reserved', 'inventory-rejected', 'order-placed.DLT')) {
+foreach ($topic in @('order-placed', 'inventory-reserved', 'inventory-rejected', 'order-placed.DLT', 'inventory-reserved.DLT', 'inventory-rejected.DLT')) {
     docker compose -p microservices-day16 exec kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:19092 --create --if-not-exists --topic $topic --partitions 3 --replication-factor 1
     if ($LASTEXITCODE -ne 0) { break }
 }
@@ -644,8 +644,78 @@ partitions 0 and 2 were reset to latest, and it caught up with zero lag.
 
 - Only inventory-service uses a DLT. order-service and
   notification-service still retry every failure without limit
-  (planned for Day 19).
+  (addressed in Day 19).
 - Records in the DLT are not replayed automatically; replay is a manual
   operational step.
 - A temporary outage longer than ~5 minutes still moves valid orders to
   the DLT, and those orders remain `PENDING` until replayed.
+
+## Day 19 — Bounded Retries and DLT for Order and Notification Services
+
+order-service and notification-service now use the same failure handling
+as inventory-service: permanent failures go to a DLT immediately and
+temporary failures retry with exponential backoff (2s → 30s, ~5 minutes).
+No consumer can be blocked forever by a single bad record.
+
+### Failure Classification
+
+| Service | Sent to DLT immediately | Retried (~5 min, then DLT) |
+|---|---|---|
+| order-service | Invalid JSON, validation failure, outcome details that do not match the order, `OrderStatusConflictException` (e.g. rejection for a `CONFIRMED` order) | `OrderNotYetAvailableException` (outcome arrived before the order commit), database/Kafka errors |
+| notification-service | Invalid JSON, validation failure | Other errors |
+| inventory-service | Unchanged from Day 18 | Unchanged from Day 18 |
+
+Two exception types make this classification exact:
+
+- `OrderNotYetAvailableException` replaces the generic
+  `IllegalStateException` for a missing order and is retryable. A real
+  order appears within seconds; an order that never committed (phantom
+  order) moves to the DLT after ~5 minutes.
+- `OrderStatusConflictException` replaces `IllegalStateException` in
+  `Order.transitionTo` and is not retryable.
+
+DLT log lines now show the root cause, for example
+`reason=Cannot change order 7 from CONFIRMED to CANCELLED`.
+
+### Dead Letter Topics
+
+| Topic | Written by |
+|---|---|
+| `order-placed.DLT` | inventory-service, notification-service |
+| `inventory-reserved.DLT` | order-service, notification-service |
+| `inventory-rejected.DLT` | order-service |
+
+DLTs are shared per source topic (Spring Kafka convention). The
+`kafka_dlt-original-consumer-group` header identifies which service
+failed. A record that fails in two services appears twice.
+
+Create the new topics on an existing stack:
+
+    foreach ($topic in @('inventory-reserved.DLT', 'inventory-rejected.DLT')) { docker compose -p microservices-day16 exec kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:19092 --create --if-not-exists --topic $topic --partitions 3 --replication-factor 1 }
+
+### Manual Verification
+
+Verified locally with the `day19` images of order-service,
+inventory-service and notification-service.
+
+| Scenario | Observed result |
+|---|---|
+| Normal order (order 8) | `CONFIRMED` |
+| Quantity 999 (order 9) | `CANCELLED` |
+| Invalid JSON on `inventory-reserved` | DLT immediately from both order-service and notification-service (two records, different group headers) |
+| Invalid JSON on `order-placed` | DLT immediately from inventory-service and notification-service; notification-service no longer blocks |
+| Rejection with reason `FOO` | DLT immediately (validation) |
+| Rejection for `CONFIRMED` order 7 | DLT immediately; order stayed `CONFIRMED` |
+| Reserved outcome for order 7 with quantity 99 | DLT immediately; order unchanged |
+| Outcome for order 10 published before the order existed | Retried after 2s, 4s and 8s; order created; confirmed on the next retry; not in DLT |
+| Outcome for non-existent order 99999 | 13 retries over ~5 minutes, then DLT with `Order not available yet: 99999` |
+| Consumer lag after all tests | 0 for order-service, inventory-service and notification-service |
+
+### Limitations
+
+- Retries are blocking: while one record is retried (up to ~5 minutes),
+  later records on the same partition wait. Non-blocking retry topics
+  would avoid this at the cost of more topics.
+- DLT records are not replayed automatically.
+- Publishing OrderPlaced before the order commit can still create a
+  phantom order; the transactional outbox (Day 20) removes this.

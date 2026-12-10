@@ -1,6 +1,6 @@
 services:
   notification-service:
-    image: notification-service:day16
+    image: notification-service:day19
     environment:
       SPRING_KAFKA_BOOTSTRAP_SERVERS: kafka:19092
     depends_on:
@@ -17,7 +17,7 @@ services:
     ports:
       - "127.0.0.1:8080:8080"
   order-service:
-    image: order-service:day15
+    image: order-service:day19
     environment:
       SPRING_DATASOURCE_URL: jdbc:mysql://mysql:3306/order_db
       SPRING_DATASOURCE_USERNAME: order_user
@@ -34,7 +34,7 @@ services:
     ports:
       - "127.0.0.1:8081:8081"
   inventory-service:
-    image: inventory-service:day18
+    image: inventory-service:day19
     environment:
       SPRING_DATASOURCE_URL: jdbc:mysql://mysql:3306/inventory_db
       SPRING_DATASOURCE_USERNAME: inventory_user
