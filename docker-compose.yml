@@ -17,7 +17,7 @@ services:
     ports:
       - "127.0.0.1:8080:8080"
   order-service:
-    image: order-service:day19
+    image: order-service:day20
     environment:
       SPRING_DATASOURCE_URL: jdbc:mysql://mysql:3306/order_db
       SPRING_DATASOURCE_USERNAME: order_user

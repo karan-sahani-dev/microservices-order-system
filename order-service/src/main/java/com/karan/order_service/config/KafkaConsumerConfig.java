@@ -34,7 +34,7 @@ public class KafkaConsumerConfig {
         // Listener message ko String ke roop mein padhta hai, isliye DLT
         // mein bhi same String bina JSON re-encoding ke jayegi.
         // Ye template bean nahi hai, taaki Boot ka default KafkaTemplate
-        // (OrderEventPublisher wala) disable na ho.
+        // (OutboxRelay wala) disable na ho.
         KafkaTemplate<String, Object> dltTemplate = new KafkaTemplate<>(
                 producerFactory.copyWithConfigurationOverride(Map.of(
                         ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG,

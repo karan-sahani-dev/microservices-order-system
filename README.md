@@ -472,7 +472,7 @@ Prerequisites: Java 17 and Docker Desktop with Docker Compose. Run these command
 .\order-service\mvnw.cmd -f api-gateway/pom.xml clean package -DskipTests
 .\order-service\mvnw.cmd -f notification-service/pom.xml clean package -DskipTests
 
-docker build -t order-service:day19 ./order-service
+docker build -t order-service:day20 ./order-service
 docker build -t inventory-service:day19 ./inventory-service
 docker build -t api-gateway:day16 ./api-gateway
 docker build -t notification-service:day19 ./notification-service
@@ -719,3 +719,72 @@ inventory-service and notification-service.
 - DLT records are not replayed automatically.
 - Publishing OrderPlaced before the order commit can still create a
   phantom order; the transactional outbox (Day 20) removes this.
+
+## Day 20 — Transactional Outbox
+
+order-service no longer publishes to Kafka inside `POST /api/orders`.
+The order and its OrderPlaced event are saved in one MySQL transaction;
+a background publisher sends the event to Kafka after the commit.
+
+### Flow
+
+1. `createOrder` saves the order and an `outbox_events` row containing the
+   OrderPlaced JSON in the same transaction. No Kafka call is made.
+2. `OutboxPublisher` runs every second (`app.outbox.poll-interval-ms`) and
+   calls `OutboxRelay`.
+3. `OutboxRelay` locks up to 50 unsent rows
+   (`SELECT ... FOR UPDATE SKIP LOCKED`), sends each one, waits for the
+   broker acknowledgement and sets `published_at`.
+4. On failure it records `attempts` and `last_error`, stops the batch and
+   retries on the next poll.
+
+### Table `outbox_events`
+
+| Column | Purpose |
+|---|---|
+| `aggregate_id` | Order ID |
+| `event_type`, `topic`, `message_key` | Where and how the event is sent |
+| `payload` | Event JSON, sent unchanged (producer uses `StringSerializer`) |
+| `created_at`, `published_at` | `published_at IS NULL` means not yet sent |
+| `attempts`, `last_error` | Publish attempts and the latest failure |
+
+Hibernate creates the table (`ddl-auto=update`) with an index on
+`(published_at, id)`.
+
+### Guarantees
+
+| Situation | Before Day 20 | After Day 20 |
+|---|---|---|
+| Kafka down during `POST /api/orders` | 500, order not saved | 201 `PENDING`; event sent when Kafka returns |
+| Kafka accepted the event but the MySQL commit failed | Phantom order (stock reserved for a non-existent order) | Not possible: the event exists only if the order committed |
+| order-service stops before publishing | — | Event stays in MySQL and is sent after restart |
+
+Delivery is at-least-once: if marking a row as sent fails after Kafka
+acknowledged it, the event is sent again. inventory-service already treats
+a repeated OrderPlaced as a replay.
+
+Producer timeouts are ordered so a send the outbox treats as failed can
+never be delivered later: `request.timeout.ms=5000` and
+`delivery.timeout.ms=8000` are below `app.kafka.publish-timeout-seconds=10`.
+Without this, sends that timed out while Kafka was down stayed in the
+producer buffer and were delivered alongside the retry (four copies of one
+event were observed during testing before the fix).
+
+### Manual Verification
+
+| Scenario | Observed result |
+|---|---|
+| Normal order 11 | Outbox row published, `CONFIRMED`; Kafka message is plain JSON in the previous format; inventory reserved and notification logged it |
+| Kafka stopped, order 13 created | `201 PENDING` in 0.46s; publisher logged `TimeoutException: Topic order-placed not present in metadata`; after Kafka restart: `CONFIRMED`, exactly one OrderPlaced message |
+| Kafka stopped, order 14 created, order-service stopped, Kafka started, order-service started | Pending event published after restart; `CONFIRMED` |
+| OrderPlaced for order 14 sent again | inventory-service reused the saved outcome; reserved stock unchanged (14) |
+| Consumer lag after all tests | 0 for all three services |
+
+### Limitations
+
+- Published rows are not deleted yet; a cleanup job is planned for Day 24.
+- An order reaches Kafka up to ~1 second after it is created.
+- inventory-service result events still use publish-after-commit; this is
+  safe because a replayed OrderPlaced republishes the saved outcome.
+- While Kafka is unavailable, each poll waits up to 5 seconds
+  (`max.block.ms`) before recording the failure.
