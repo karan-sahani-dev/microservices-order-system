@@ -838,3 +838,62 @@ non-retryable.
 - Redis caching.
 
 These are covered by the Day 22 integration tests.
+
+## Day 22 — Testcontainers Integration Tests
+
+Integration tests run each service against real MySQL, Kafka and Redis
+containers, started fresh for every run on random ports. They use the
+same images as Docker Compose (`mysql:8.4`, `apache/kafka:4.1.2`,
+`redis:7.4`) and never touch the Compose stack, its data or `.env`.
+
+### How to run
+
+```bash
+# Unit tests only (no Docker needed)
+./mvnw test
+
+# Unit + integration tests (*IT classes, needs Docker running)
+./mvnw verify
+```
+
+Integration test classes end in `IT` and run with the Maven failsafe
+plugin. Spring Boot `@ServiceConnection` wires the containers into the
+application, and the tests create all topics and DLTs with 3 partitions.
+Kafka retry backoff is shortened to about 2 seconds so "retried, then
+sent to the DLT" cases finish quickly.
+
+### Coverage
+
+| Service | Tests | What is covered |
+|---|---|---|
+| inventory-service | 17 | Stock upsert; reserving exactly the available amount; unknown product; **20 concurrent reservations against stock 10 reserve exactly 10** (no overselling); OrderPlaced → `inventory-reserved` / `inventory-rejected` (`INSUFFICIENT_STOCK`, `PRODUCT_NOT_FOUND`); replay republishes without reserving twice; invalid JSON and conflicting replay go to `order-placed.DLT` immediately with the original text and `inventory-service` group header; Redis cache fill, eviction after reservation and after adding stock, no eviction after a failed reservation; HTTP 200/404/409/400 |
+| order-service | 9 | `POST /api/orders` saves the order and an unpublished outbox row; the relay publishes the exact 4-field JSON and sets `published_at`; two transactions lock different outbox rows (`FOR UPDATE SKIP LOCKED`); reserved → `CONFIRMED`, rejected → `CANCELLED`; rejection for a confirmed order and mismatched quantity go to the DLT and leave the status unchanged; invalid JSON goes to the DLT; an outcome for an order that never exists is retried, then sent to the DLT; unknown order → 404 |
+| notification-service | 3 | OrderPlaced and InventoryReserved events reach the notification service; invalid JSON goes to `order-placed.DLT` with the `notification-service` group header and the next message on the same partition is still processed |
+
+In order-service tests the scheduled outbox publisher is replaced with a
+mock and the relay is called directly, so publishing is deterministic.
+
+### Finding: Redis cache writes are asynchronous
+
+With Spring Data Redis 4 and Lettuce, cache `put` and `evict` send the
+Redis command without waiting for it to finish. The first version of the
+cache test checked for eviction immediately and failed 20 times out of
+50. The tests now wait (up to 5 seconds) for the key to appear or
+disappear. In production this means a cache entry can remain for a few
+milliseconds after a reservation commits. Making writes synchronous
+(`immediateWrites`) is a possible Day 24 change.
+
+### Verification
+
+- `./mvnw verify` passed twice in a row for all three services:
+  77 unit + 29 integration tests (about 20–50 seconds per service,
+  mostly container start-up).
+- The fixed cache tests passed 150 repeated runs.
+- `./mvnw test` still passes with Docker unreachable (84 unit tests).
+
+### Not covered by integration tests
+
+- One end-to-end test across all three services (each service is a
+  separate Maven project; verified manually on Days 18–20).
+- Outbox publishing while Kafka is down (verified manually on Day 20).
+- The order-service WebClient stock lookup.
