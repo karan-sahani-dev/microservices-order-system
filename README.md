@@ -788,3 +788,53 @@ event were observed during testing before the fix).
   safe because a replayed OrderPlaced republishes the saved outcome.
 - While Kafka is unavailable, each poll waits up to 5 seconds
   (`max.block.ms`) before recording the failure.
+
+## Day 21 — Unit Tests
+
+Each service now has fast unit tests (JUnit 6, Mockito, AssertJ) that run
+without Docker, MySQL, Kafka or Redis. The previous `contextLoads` tests,
+which required the full infrastructure, were removed; integration tests
+with Testcontainers follow on Day 22.
+
+### Run the tests
+
+From the repository root in PowerShell:
+
+```powershell
+.\order-service\mvnw.cmd -f order-service/pom.xml test
+.\order-service\mvnw.cmd -f inventory-service/pom.xml test
+.\order-service\mvnw.cmd -f notification-service/pom.xml test
+```
+
+`mvnw package` also works without `-DskipTests` now.
+
+### Coverage
+
+| Service | Tests | What is covered |
+|---|---|---|
+| order-service | 41 | Order status rules and conflicts; outbox event fields and failure tracking; `createOrder` writes the order and an outbox row with the exact JSON consumers expect; outcome matching, missing orders (retryable) and conflicts; outbox relay success, failure, timeout and batch stop; publisher looping and error handling; listener JSON and validation errors |
+| inventory-service | 36 | Inventory and reservation entity rules; `tryReserveStock` outcomes; `reserveStock` errors; reservation of new orders, rejection reasons, replay without re-reserving, conflicting replays; listener publishing of reserved/rejected events, publish failures, JSON and validation errors |
+| notification-service | 7 | Listener routing, invalid JSON and validation errors |
+
+Real `JsonMapper` and Bean Validation instances are used so JSON parsing
+and validation behave as in production. The listener tests assert the
+exact exception types that the Kafka error handlers classify as
+non-retryable.
+
+### Verification
+
+- All 84 tests passed twice in a row with the Docker stack stopped
+  (about 4–10 seconds per service).
+- Mutation checks: disabling the order status-conflict rule failed 3
+  tests; disabling inventory replay detection failed 4 tests. Both
+  changes were reverted.
+
+### Not covered by unit tests
+
+- SQL behaviour: atomic conditional reservation, stock upsert,
+  `FOR UPDATE SKIP LOCKED`.
+- Kafka error-handler wiring and DLT routing (verified manually on
+  Days 18–19).
+- Redis caching.
+
+These are covered by the Day 22 integration tests.
