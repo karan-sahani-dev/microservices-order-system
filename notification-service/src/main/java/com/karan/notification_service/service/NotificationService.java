@@ -1,4 +1,5 @@
 package com.karan.notification_service.service;
+import com.karan.notification_service.event.InventoryRejectedEvent;
 import com.karan.notification_service.event.InventoryReservedEvent;
 import com.karan.notification_service.event.OrderPlacedEvent;
 import lombok.extern.slf4j.Slf4j;
@@ -23,6 +24,17 @@ public class NotificationService {
                 inventoryReservedEvent.getOrderId(),
                 inventoryReservedEvent.getProductId(),
                 inventoryReservedEvent.getQuantity()
+        );
+    }
+
+    public void notifyOrderRejected(InventoryRejectedEvent inventoryRejectedEvent) {
+        log.info(
+                "Order rejected | userId={} | orderId={} | productId={} | quantity={} | reason={}",
+                inventoryRejectedEvent.getUserId(),
+                inventoryRejectedEvent.getOrderId(),
+                inventoryRejectedEvent.getProductId(),
+                inventoryRejectedEvent.getQuantity(),
+                inventoryRejectedEvent.getReason()
         );
     }
 }

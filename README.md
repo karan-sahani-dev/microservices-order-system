@@ -1058,3 +1058,61 @@ IMAGE_TAG=local docker compose -p microservices-day16 up -d
 - Port 8080 was in use by another local project during testing, so the
   gateway was tested on port 18080 with a temporary override file; the
   committed Compose file still uses 8080.
+
+## Day 24b — Rejected-Order Notifications, Outbox Cleanup, Immediate Cache Writes
+
+### Order-rejected notification
+
+notification-service now also listens to `inventory-rejected` and logs:
+
+```text
+Order rejected | userId=1 | orderId=18 | productId=303 | quantity=999 | reason=INSUFFICIENT_STOCK
+```
+
+The event is validated like the others (positive ids and quantity,
+non-blank `reason`). Invalid messages go to `inventory-rejected.DLT`
+with the `notification-service` group header.
+
+Because the consumer group uses `auto-offset-reset=earliest`, the first
+start after this change reads the topic's existing history once. On the
+local stack this logged four old rejections; a new server starts with
+empty topics.
+
+### Outbox cleanup
+
+Sent outbox rows are only history. `OutboxCleanup` deletes rows whose
+`published_at` is older than the retention period, in batches, each in
+its own short transaction. Unsent rows (`published_at IS NULL`) never
+match, so an event still waiting for Kafka is never deleted.
+
+| Property | Default |
+|---|---|
+| `app.outbox.cleanup.retention-days` | `7` |
+| `app.outbox.cleanup.batch-size` | `500` |
+| `app.outbox.cleanup.initial-delay-ms` | `60000` (1 minute after start) |
+| `app.outbox.cleanup.interval-ms` | `3600000` (every hour) |
+
+A failed run (for example, MySQL down) is logged and retried at the next
+run. Running several order-service instances is safe.
+
+### Immediate Redis cache writes
+
+`RedisCacheConfig` now uses a cache writer with `immediateWrites()`, so
+cache puts and evictions have finished before the method returns. This
+removes the short stale-cache window found on Day 22. The cache tests
+check Redis immediately again and act as a guard: with the old writer,
+71 of 150 repeated runs failed; with the new writer, all 150 passed.
+
+### Verification
+
+- `./mvnw verify` passed twice for all four services: 94 unit and
+  35 integration tests (new: 4 notification unit, 2 notification
+  integration, 5 cleanup unit and 2 cleanup integration tests on MySQL).
+- Local stack with Day 24b images:
+  - order 17 (1 unit) CONFIRMED; order 18 (999 units) and order 19
+    (unknown product) CANCELLED, with `Order rejected` notifications for
+    `INSUFFICIENT_STOCK` and `PRODUCT_NOT_FOUND`;
+  - outbox cleanup with normal settings deleted nothing (no sent row was
+    older than 7 days); with retention temporarily set to 0 days it
+    deleted all 9 sent rows and left all orders untouched; after
+    restoring normal settings, order 20 was CONFIRMED.

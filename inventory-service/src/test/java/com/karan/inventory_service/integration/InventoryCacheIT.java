@@ -7,11 +7,9 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.redis.core.StringRedisTemplate;
 
-import java.time.Duration;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
-import static org.awaitility.Awaitility.await;
 
 // Redis cache-aside aur commit ke baad eviction.
 class InventoryCacheIT extends AbstractIntegrationTest {
@@ -29,16 +27,15 @@ class InventoryCacheIT extends AbstractIntegrationTest {
         return "inventory-stock::" + productId;
     }
 
-    // Spring Data Redis 4 (Lettuce) cache writes (put/evict) asynchronous hain:
-    // command bhejke wait nahi karte, isliye Redis mein result aane ka thoda intezaar.
-    private void awaitCached(long productId) {
-        await().atMost(Duration.ofSeconds(5))
-                .until(() -> redis.hasKey(cacheKey(productId)));
+    // RedisCacheConfig immediateWrites use karta hai: put/evict method return hone se
+    // pehle Redis mein ho chuke hote hain, isliye turant check (intezaar nahi).
+    // Writes phir se asynchronous hue toh ye tests fail honge (Day 22 finding).
+    private void assertCached(long productId) {
+        assertThat(redis.hasKey(cacheKey(productId))).isTrue();
     }
 
-    private void awaitEvicted(long productId) {
-        await().atMost(Duration.ofSeconds(5))
-                .until(() -> !redis.hasKey(cacheKey(productId)));
+    private void assertEvicted(long productId) {
+        assertThat(redis.hasKey(cacheKey(productId))).isFalse();
     }
 
     @Test
@@ -48,14 +45,14 @@ class InventoryCacheIT extends AbstractIntegrationTest {
 
         inventoryQueryService.getInventory(productId);
 
-        awaitCached(productId);
+        assertCached(productId);
         assertThat(redis.opsForValue().get(cacheKey(productId)))
                 .contains("\"availableQuantity\":5");
         assertThat(redis.getExpire(cacheKey(productId))).isPositive();
 
         inventoryService.reserveStock(productId, 1);
 
-        awaitEvicted(productId);
+        assertEvicted(productId);
         assertThat(inventoryQueryService.getInventory(productId).getAvailableQuantity()).isEqualTo(4);
     }
 
@@ -64,14 +61,12 @@ class InventoryCacheIT extends AbstractIntegrationTest {
         long productId = nextId();
         inventoryService.addStock(productId, 2);
         inventoryQueryService.getInventory(productId);
-        awaitCached(productId);
+        assertCached(productId);
 
         assertThatThrownBy(() -> inventoryService.reserveStock(productId, 99))
                 .isInstanceOf(InsufficientStockException.class);
 
-        // Koi late DEL bhi nahi aana chahiye: entry 500ms tak bani rehni chahiye
-        await().during(Duration.ofMillis(500)).atMost(Duration.ofSeconds(2))
-                .until(() -> redis.hasKey(cacheKey(productId)));
+        assertCached(productId);
     }
 
     @Test
@@ -79,11 +74,11 @@ class InventoryCacheIT extends AbstractIntegrationTest {
         long productId = nextId();
         inventoryService.addStock(productId, 2);
         inventoryQueryService.getInventory(productId);
-        awaitCached(productId);
+        assertCached(productId);
 
         inventoryService.addStock(productId, 3);
 
-        awaitEvicted(productId);
+        assertEvicted(productId);
         assertThat(inventoryQueryService.getInventory(productId).getQuantity()).isEqualTo(5);
     }
 }

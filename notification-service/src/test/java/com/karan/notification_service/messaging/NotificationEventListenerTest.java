@@ -1,5 +1,6 @@
 package com.karan.notification_service.messaging;
 
+import com.karan.notification_service.event.InventoryRejectedEvent;
 import com.karan.notification_service.event.InventoryReservedEvent;
 import com.karan.notification_service.event.OrderPlacedEvent;
 import com.karan.notification_service.service.NotificationService;
@@ -104,6 +105,42 @@ class NotificationEventListenerTest {
     void onOrderPlaced_withJsonNull_throwsIllegalArgument() {
         assertThatThrownBy(() -> listener.onOrderPlaced("null"))
                 .isInstanceOf(IllegalArgumentException.class);
+        verifyNoInteractions(notificationService);
+    }
+
+    @Test
+    void onInventoryRejected_withValidEvent_sendsOrderRejectedNotificationWithReason() throws Exception {
+        listener.onInventoryRejected(
+                "{\"orderId\":12,\"productId\":303,\"quantity\":999,\"userId\":1,\"reason\":\"INSUFFICIENT_STOCK\"}");
+
+        ArgumentCaptor<InventoryRejectedEvent> captor =
+                ArgumentCaptor.forClass(InventoryRejectedEvent.class);
+        verify(notificationService).notifyOrderRejected(captor.capture());
+        assertThat(captor.getValue().getOrderId()).isEqualTo(12L);
+        assertThat(captor.getValue().getQuantity()).isEqualTo(999);
+        assertThat(captor.getValue().getReason()).isEqualTo("INSUFFICIENT_STOCK");
+    }
+
+    @Test
+    void onInventoryRejected_withInvalidJson_throwsJacksonException() {
+        assertThatThrownBy(() -> listener.onInventoryRejected("not-json"))
+                .isInstanceOf(JacksonException.class);
+        verifyNoInteractions(notificationService);
+    }
+
+    @Test
+    void onInventoryRejected_withBlankReason_throwsConstraintViolation() {
+        assertThatThrownBy(() -> listener.onInventoryRejected(
+                "{\"orderId\":12,\"productId\":303,\"quantity\":1,\"userId\":1,\"reason\":\" \"}"))
+                .isInstanceOf(ConstraintViolationException.class);
+        verifyNoInteractions(notificationService);
+    }
+
+    @Test
+    void onInventoryRejected_withZeroOrderId_throwsConstraintViolation() {
+        assertThatThrownBy(() -> listener.onInventoryRejected(
+                "{\"orderId\":0,\"productId\":303,\"quantity\":1,\"userId\":1,\"reason\":\"PRODUCT_NOT_FOUND\"}"))
+                .isInstanceOf(ConstraintViolationException.class);
         verifyNoInteractions(notificationService);
     }
 }

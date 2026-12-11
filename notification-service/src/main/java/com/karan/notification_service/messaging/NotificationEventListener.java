@@ -1,4 +1,5 @@
 package com.karan.notification_service.messaging;
+import com.karan.notification_service.event.InventoryRejectedEvent;
 import com.karan.notification_service.event.InventoryReservedEvent;
 import com.karan.notification_service.event.OrderPlacedEvent;
 import com.karan.notification_service.service.NotificationService;
@@ -36,6 +37,16 @@ public class NotificationEventListener {
         InventoryReservedEvent event = jsonMapper.readValue(message, InventoryReservedEvent.class);
         validator(event);
         notificationService.notifyStockReserved(event);
+    }
+
+    @KafkaListener(
+            topics = "${app.kafka.topics.inventory-rejected}",
+            groupId = "${spring.kafka.consumer.group-id}"
+    )
+    public void onInventoryRejected(String message) throws Exception {
+        InventoryRejectedEvent event = jsonMapper.readValue(message, InventoryRejectedEvent.class);
+        validator(event);
+        notificationService.notifyOrderRejected(event);
     }
     private <T> void validator(T event){
         if(event == null){

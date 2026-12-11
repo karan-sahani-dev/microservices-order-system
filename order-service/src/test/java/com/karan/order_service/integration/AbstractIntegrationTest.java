@@ -23,7 +23,9 @@ import java.util.concurrent.atomic.AtomicLong;
         // DLT tak pahunchne ke liye ~5 min ki jagah ~2 sec
         "app.kafka.retry.initial-interval-ms=200",
         "app.kafka.retry.max-interval-ms=500",
-        "app.kafka.retry.max-elapsed-ms=2000"
+        "app.kafka.retry.max-elapsed-ms=2000",
+        // Scheduled cleanup test ke dauraan na chale; tests khud call karte hain
+        "app.outbox.cleanup.initial-delay-ms=3600000"
 })
 @AutoConfigureMockMvc
 @Import(TestcontainersConfiguration.class)

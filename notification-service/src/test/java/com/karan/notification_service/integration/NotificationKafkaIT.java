@@ -57,6 +57,16 @@ class NotificationKafkaIT {
         }
 
         @Bean
+        NewTopic inventoryRejectedTopic() {
+            return TopicBuilder.name("inventory-rejected").partitions(3).replicas(1).build();
+        }
+
+        @Bean
+        NewTopic inventoryRejectedDltTopic() {
+            return TopicBuilder.name("inventory-rejected.DLT").partitions(3).replicas(1).build();
+        }
+
+        @Bean
         NewTopic orderPlacedDltTopic() {
             return TopicBuilder.name("order-placed.DLT").partitions(3).replicas(1).build();
         }
@@ -122,5 +132,32 @@ class NotificationKafkaIT {
         // Same key = same partition: bad record ke baad wala message bhi process hua
         verify(notificationService, timeout(WAIT.toMillis()))
                 .notifyOrderReceived(argThat(event -> event.getOrderId() == orderId));
+    }
+
+    @Test
+    void inventoryRejected_sendsOrderRejectedNotificationWithReason() {
+        long orderId = IDS.incrementAndGet();
+
+        kafka.send("inventory-rejected", String.valueOf(orderId),
+                "{\"orderId\":%d,\"productId\":303,\"quantity\":999,\"userId\":1,\"reason\":\"INSUFFICIENT_STOCK\"}"
+                        .formatted(orderId));
+
+        verify(notificationService, timeout(WAIT.toMillis()))
+                .notifyOrderRejected(argThat(event -> event.getOrderId() == orderId
+                        && "INSUFFICIENT_STOCK".equals(event.getReason())));
+    }
+
+    @Test
+    void invalidRejectedEvent_goesToInventoryRejectedDlt() {
+        String key = "bad-rejected-" + IDS.incrementAndGet();
+
+        kafka.send("inventory-rejected", key, "not-json");
+
+        List<ConsumerRecord<String, String>> dlt =
+                kafka.readByKey("inventory-rejected.DLT", key, 1, WAIT);
+        assertThat(dlt).hasSize(1);
+        assertThat(dlt.get(0).value()).isEqualTo("not-json");
+        assertThat(KafkaTestClient.header(dlt.get(0), "kafka_dlt-original-consumer-group"))
+                .isEqualTo("notification-service");
     }
 }
