@@ -1,5 +1,7 @@
 # Microservices Order System
 
+[![CI](https://github.com/karan-sahani-dev/microservices-order-system/actions/workflows/ci.yml/badge.svg)](https://github.com/karan-sahani-dev/microservices-order-system/actions/workflows/ci.yml)
+
 A Java backend project built with independently runnable Spring Boot services.
 Development follows a day-by-day approach.
 
@@ -897,3 +899,66 @@ milliseconds after a reservation commits. Making writes synchronous
   separate Maven project; verified manually on Days 18–20).
 - Outbox publishing while Kafka is down (verified manually on Day 20).
 - The order-service WebClient stock lookup.
+
+## Day 23 — GitHub Actions CI and GHCR Images
+
+The workflow in `.github/workflows/ci.yml` builds, tests and publishes
+all four services.
+
+### What runs when
+
+| Event | `test` job | `publish` job |
+|---|---|---|
+| Push to `main` | Yes | Yes, after all tests pass |
+| Pull request | Yes | No |
+| Manual run (Actions tab → Run workflow) | Yes | Only when run on `main` |
+
+- **test:** runs `./mvnw -B verify` for each service in parallel
+  (unit tests and Testcontainers integration tests; GitHub's Linux
+  runners include Docker). A failing service doesn't stop the others,
+  and its test reports are uploaded as a run artifact for 7 days.
+- **publish:** builds each jar, then its Docker image, and pushes it to
+  GitHub Container Registry using the workflow's built-in
+  `GITHUB_TOKEN`. No extra secrets are needed.
+
+A newer push to the same branch cancels the older run. The workflow
+token is read-only except for `packages: write` in the publish job.
+
+### Images
+
+| Service | Image |
+|---|---|
+| api-gateway | `ghcr.io/karan-sahani-dev/api-gateway` |
+| order-service | `ghcr.io/karan-sahani-dev/order-service` |
+| inventory-service | `ghcr.io/karan-sahani-dev/inventory-service` |
+| notification-service | `ghcr.io/karan-sahani-dev/notification-service` |
+
+Each image is tagged:
+
+- `sha-<short commit>`: fixed, identifies the exact code in the image.
+- `latest`: the newest build from `main`.
+
+New GHCR packages are private by default. To pull one:
+
+```bash
+# A GitHub personal access token with the read:packages scope
+echo <token> | docker login ghcr.io -u karan-sahani-dev --password-stdin
+docker pull ghcr.io/karan-sahani-dev/order-service:latest
+```
+
+`docker-compose.yml` still uses the locally built `day…` tags. Moving
+Compose to consistent tags and the GHCR images is part of Days 24–25.
+
+### Other changes
+
+- The four `mvnw` scripts are now marked executable in Git. They were
+  stored as `100644`, which made `./mvnw` fail with "Permission denied"
+  on Linux.
+
+### Verification
+
+- `actionlint` 1.7.12 (including shellcheck on `run` steps): no findings.
+- A clean Linux checkout of the committed files (`eclipse-temurin:17-jdk`)
+  runs `./mvnw` and builds the order-service jar.
+- The publish steps run locally: all four jars packaged and all four
+  images built; the api-gateway image started in about 3.5 seconds.
