@@ -5,6 +5,38 @@
 A Java backend project built with independently runnable Spring Boot services.
 Development follows a day-by-day approach.
 
+## Quick Start (Docker only)
+
+You only need Docker. The services come as ready-made images that CI
+publishes to GHCR, so Java and Maven are not needed.
+
+```bash
+git clone https://github.com/karan-sahani-dev/microservices-order-system.git
+cd microservices-order-system
+cp .env.example .env      # then replace every change-me value in .env
+docker compose up -d      # first start downloads images, ~3 minutes
+docker compose ps         # wait until all services show (healthy)
+```
+
+Kafka topics, both databases, the `order_user` account and the tables are
+created automatically on the first start. The gateway is at
+`http://localhost:8080`; if a port is already in use on your machine, set
+`GATEWAY_PORT` (or another `*_PORT`) in `.env`.
+
+Run the demo: it places one order that is CONFIRMED and one that is
+CANCELLED, then prints the notification log lines.
+
+```bash
+./scripts/demo.sh                     # Linux, macOS, Git Bash
+```
+
+```powershell
+.\scripts\demo.ps1                     # Windows PowerShell
+```
+
+Stop with `docker compose down` (add `-v` to delete all data too). For a
+temporary public link to your local demo, see Day 25.
+
 ## Services and Current Progress
 
 | Service | Port | Responsibility | Current status |
@@ -487,12 +519,16 @@ The image tags match `docker-compose.yml`. Each Dockerfile copies the JAR built 
 Set these variables in the same PowerShell session used to run Compose. On a fresh setup, choose new local passwords. When reusing an existing MySQL volume, enter the passwords already configured for those accounts.
 
 ```powershell
-$env:DAY16_MYSQL_ROOT_PASSWORD = [System.Net.NetworkCredential]::new('', (Read-Host 'Docker MySQL root password' -AsSecureString)).Password
+$env:MYSQL_ROOT_PASSWORD = [System.Net.NetworkCredential]::new('', (Read-Host 'Docker MySQL root password' -AsSecureString)).Password
 $env:INVENTORY_DB_PASSWORD = [System.Net.NetworkCredential]::new('', (Read-Host 'inventory_user password' -AsSecureString)).Password
 $env:ORDER_DB_PASSWORD = [System.Net.NetworkCredential]::new('', (Read-Host 'order_user password' -AsSecureString)).Password
 ```
 
 Keep real passwords out of the README, Compose file, and Git.
+
+Since Day 25 the root password variable is `MYSQL_ROOT_PASSWORD` (it was
+`DAY16_MYSQL_ROOT_PASSWORD`), and the passwords can also go in a `.env` file
+based on `.env.example`.
 
 ### 3. Start and initialize the infrastructure
 
@@ -1116,3 +1152,81 @@ check Redis immediately again and act as a guard: with the old writer,
     older than 7 days); with retention temporarily set to 0 days it
     deleted all 9 sent rows and left all orders untouched; after
     restoring normal settings, order 20 was CONFIRMED.
+
+## Day 25 — One-Command Quick Start, Demo Scripts and Optional Public Demo
+
+The project now runs on any machine with Docker using the images CI
+publishes, and it can be shown to others with a temporary public link. A
+permanent cloud deployment is left for later; the Day 24 work (health
+checks, Flyway, prod profile, non-root images) already prepares for it.
+
+### Easy start
+
+- `.env.example` lists every setting with placeholder values; copy it to
+  `.env` (which Git ignores) and set the three passwords.
+- The MySQL root password variable is now `MYSQL_ROOT_PASSWORD`
+  (previously `DAY16_MYSQL_ROOT_PASSWORD`). With an existing `.env`, rename
+  that key and keep its value.
+- Host ports are configurable: `GATEWAY_PORT`, `ORDER_PORT`,
+  `INVENTORY_PORT`, `KAFKA_PORT`, `REDIS_PORT`. Defaults are unchanged and
+  everything stays bound to `127.0.0.1`.
+- Existing stacks keep working with their project name, for example
+  `docker compose -p microservices-day16 up -d` keeps its data.
+
+### Demo scripts
+
+`scripts/demo.sh` (bash) and `scripts/demo.ps1` (PowerShell) add stock for
+product 9001, place a 1-unit and a 9999-unit order, wait for both outcomes
+and print the stock and the notification log lines. Options:
+
+| Setting | bash | PowerShell |
+|---|---|---|
+| Gateway address | `BASE_URL=http://localhost:18080` | `-BaseUrl http://localhost:18080` |
+| Login for the public link | `DEMO_USER=demo DEMO_PASSWORD=...` | `-DemoUser demo` (asks for the password) |
+| Compose project for the logs | `COMPOSE_PROJECT=microservices-day16` | `-ComposeProject microservices-day16` |
+
+### Optional public demo through Cloudflare Tunnel
+
+`docker-compose.public.yml` adds two containers in front of the gateway. No
+server, open port or account is needed:
+
+```text
+Internet -> Cloudflare quick tunnel -> cloudflared -> caddy -> api-gateway
+```
+
+- **Caddy** (`deploy/Caddyfile`): GET requests are open; POST, PUT and
+  DELETE need the `DEMO_USER`/`DEMO_PASSWORD` login from `.env`. The
+  password is hashed with bcrypt inside the container when it starts.
+- **cloudflared**: opens a free quick tunnel and logs a random
+  `https://<words>.trycloudflare.com` address, new on each start.
+
+```bash
+# Set DEMO_USER and DEMO_PASSWORD in .env first
+docker compose -f docker-compose.yml -f docker-compose.public.yml up -d
+docker compose -f docker-compose.yml -f docker-compose.public.yml logs cloudflared | grep trycloudflare
+
+# Stop only the public link (the local stack keeps running)
+docker compose -f docker-compose.yml -f docker-compose.public.yml stop cloudflared caddy
+```
+
+The link works only while this machine and Docker are running. Quick
+tunnels are meant for testing and demos, without uptime guarantees.
+
+### Verification
+
+- **Fresh copy, as a new user would do it:** the tracked files only, in a
+  separate folder, with a `.env` made from `.env.example` and throwaway
+  passwords, project `day25-fresh` and `GATEWAY_PORT=18080`.
+  `docker compose up -d` pulled the GHCR images and all services were
+  healthy after about 3 minutes, with no manual steps.
+- Both demo scripts: the 1-unit orders were CONFIRMED, the 9999-unit
+  orders CANCELLED, and the notification lines included `Order rejected`
+  with `reason=INSUFFICIENT_STOCK`.
+- Public link through `trycloudflare.com`:
+  - GET without a login returned 200;
+  - POST without a login, and with a wrong password, returned 401;
+  - the demo script with the login placed orders through the link;
+  - after stopping the tunnel the link returned Cloudflare error 530,
+    while the local gateway kept working.
+- The existing `microservices-day16` stack started with the new Compose
+  file and kept its data (orders 1–20, product 303).

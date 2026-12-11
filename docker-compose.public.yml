@@ -1,0 +1,32 @@
+# Optional public demo from this machine (no server, no account needed):
+#   docker compose -f docker-compose.yml -f docker-compose.public.yml up -d
+#   docker compose -f docker-compose.yml -f docker-compose.public.yml logs cloudflared | grep trycloudflare
+# Internet -> Cloudflare quick tunnel -> cloudflared -> caddy (login for writes) -> api-gateway
+# Stop only the public part:
+#   docker compose -f docker-compose.yml -f docker-compose.public.yml stop cloudflared caddy
+
+services:
+  caddy:
+    image: caddy:2.11.9-alpine
+    environment:
+      DEMO_USER: "${DEMO_USER:?Set DEMO_USER in .env}"
+      DEMO_PASSWORD: "${DEMO_PASSWORD:?Set DEMO_PASSWORD in .env}"
+    # Plain password sirf container ke andar hash hota hai; Caddyfile ko hash milta hai
+    entrypoint: [ "/bin/sh", "-c" ]
+    command:
+      - |
+        export DEMO_PASSWORD_HASH="$$(caddy hash-password --plaintext "$$DEMO_PASSWORD")"
+        unset DEMO_PASSWORD
+        exec caddy run --config /etc/caddy/Caddyfile --adapter caddyfile
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+    depends_on:
+      api-gateway:
+        condition: service_healthy
+
+  cloudflared:
+    image: cloudflare/cloudflared:2026.12.0
+    # Quick tunnel: har start par naya https://<random>.trycloudflare.com address
+    command: [ "tunnel", "--no-autoupdate", "--url", "http://caddy:80" ]
+    depends_on:
+      - caddy

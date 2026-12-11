@@ -1,4 +1,5 @@
 # Images CI se: ghcr.io/karan-sahani-dev/<service>:${IMAGE_TAG:-latest}
+# Passwords aur ports .env se (.env.example dekho). Host ports sirf 127.0.0.1 par.
 # Local build: har service mein "./mvnw -DskipTests package", phir "docker compose build".
 # Start order: mysql/redis/kafka healthy -> kafka-init (topics) -> inventory -> order -> gateway
 
@@ -33,7 +34,7 @@ services:
       inventory-service:
         condition: service_healthy
     ports:
-      - "127.0.0.1:8080:8080"
+      - "127.0.0.1:${GATEWAY_PORT:-8080}:8080"
     healthcheck:
       test: [ "CMD", "curl", "-fsS", "http://localhost:8080/actuator/health" ]
       interval: 10s
@@ -60,7 +61,7 @@ services:
       inventory-service:
         condition: service_healthy
     ports:
-      - "127.0.0.1:8081:8081"
+      - "127.0.0.1:${ORDER_PORT:-8081}:8081"
     healthcheck:
       test: [ "CMD", "curl", "-fsS", "http://localhost:8081/actuator/health" ]
       interval: 10s
@@ -87,7 +88,7 @@ services:
       kafka-init:
         condition: service_completed_successfully
     ports:
-      - "127.0.0.1:8082:8082"
+      - "127.0.0.1:${INVENTORY_PORT:-8082}:8082"
     healthcheck:
       test: [ "CMD", "curl", "-fsS", "http://localhost:8082/actuator/health" ]
       interval: 10s
@@ -99,7 +100,7 @@ services:
   mysql:
     image: mysql:8.4
     environment:
-      MYSQL_ROOT_PASSWORD: "${DAY16_MYSQL_ROOT_PASSWORD:?Set DAY16_MYSQL_ROOT_PASSWORD}"
+      MYSQL_ROOT_PASSWORD: "${MYSQL_ROOT_PASSWORD:?Set MYSQL_ROOT_PASSWORD}"
       MYSQL_DATABASE: inventory_db
       MYSQL_USER: inventory_user
       MYSQL_PASSWORD: "${INVENTORY_DB_PASSWORD:?Set INVENTORY_DB_PASSWORD}"
@@ -118,7 +119,7 @@ services:
   kafka:
     image: apache/kafka:4.1.2
     ports:
-      - "127.0.0.1:9092:9092"
+      - "127.0.0.1:${KAFKA_PORT:-9092}:9092"
 
     environment:
       # Local setup mein ek node broker aur controller dono ka kaam karega
@@ -129,7 +130,7 @@ services:
 
       # Windows clients, Docker clients aur controller ke alag listeners
       KAFKA_LISTENERS: "EXTERNAL://:9092,INTERNAL://:19092,CONTROLLER://:9093"
-      KAFKA_ADVERTISED_LISTENERS: "EXTERNAL://localhost:9092,INTERNAL://kafka:19092"
+      KAFKA_ADVERTISED_LISTENERS: "EXTERNAL://localhost:${KAFKA_PORT:-9092},INTERNAL://kafka:19092"
       KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: "EXTERNAL:PLAINTEXT,INTERNAL:PLAINTEXT,CONTROLLER:PLAINTEXT"
       KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
 
@@ -173,7 +174,7 @@ services:
   redis:
     image: redis:7.4
     ports:
-      - "127.0.0.1:6379:6379"
+      - "127.0.0.1:${REDIS_PORT:-6379}:6379"
     healthcheck:
       test: [ "CMD", "redis-cli", "ping" ]
       interval: 10s

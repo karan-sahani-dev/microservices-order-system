@@ -1,0 +1,16 @@
+# Public demo ke liye gateway ke aage: padhna sabke liye, likhna sirf login se.
+# DEMO_USER aur DEMO_PASSWORD_HASH container start hone par environment se aate hain.
+:80 {
+	@writes not method GET HEAD OPTIONS
+	basic_auth @writes {
+		{$DEMO_USER} {$DEMO_PASSWORD_HASH}
+	}
+
+	header {
+		-Server
+		X-Content-Type-Options nosniff
+		Referrer-Policy no-referrer
+	}
+
+	reverse_proxy api-gateway:8080
+}
