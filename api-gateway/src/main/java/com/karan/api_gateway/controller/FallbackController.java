@@ -12,7 +12,7 @@ public class FallbackController {
     public ResponseEntity<ProblemDetail> inventoryUnavailable() {
         ProblemDetail problem = ProblemDetail.forStatusAndDetail(
                 HttpStatus.SERVICE_UNAVAILABLE,
-                "Inventory temporarily unvailable. Please try again later."
+                "Inventory temporarily unavailable. Please try again later."
         );
         problem.setTitle("Inventory service unavailable");
         return ResponseEntity

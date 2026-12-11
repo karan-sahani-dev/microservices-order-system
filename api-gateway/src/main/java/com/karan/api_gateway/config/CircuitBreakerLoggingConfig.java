@@ -18,7 +18,7 @@ public class CircuitBreakerLoggingConfig {
             CircuitBreaker circuitBreaker = registry.circuitBreaker("inventoryCircuitBreaker");
             circuitBreaker.getEventPublisher()
                     .onStateTransition(event -> log.info(
-                            "Ciruit breaker {} changed state: {}",
+                            "Circuit breaker {} changed state: {}",
                             event.getCircuitBreakerName(),
                             event.getStateTransition()
                     ));
