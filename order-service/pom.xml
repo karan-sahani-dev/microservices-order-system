@@ -75,6 +75,20 @@
             <artifactId>spring-boot-starter-webclient</artifactId>
         </dependency>
 
+        <!-- /actuator/health: Docker healthchecks -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-actuator</artifactId>
+        </dependency>
+        <!-- Schema migrations (db/migration) -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-flyway</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.flywaydb</groupId>
+            <artifactId>flyway-mysql</artifactId>
+        </dependency>
 
         <!-- Integration tests: real MySQL/Kafka/Redis containers -->
         <dependency>

@@ -15,6 +15,8 @@ import java.util.concurrent.atomic.AtomicLong;
         // ServiceConnection asli credentials deta hai; placeholder resolve karne ke liye
         "INVENTORY_DB_PASSWORD=not-used",
         "spring.jpa.show-sql=false",
+        // Schema Flyway banata hai; Hibernate sirf check kare (prod jaisa)
+        "spring.jpa.hibernate.ddl-auto=validate",
         "logging.level.org.apache.kafka=WARN",
         // DLT tak pahunchne ke liye ~5 min ki jagah ~2 sec
         "app.kafka.retry.initial-interval-ms=200",

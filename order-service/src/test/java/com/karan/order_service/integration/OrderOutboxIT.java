@@ -124,6 +124,14 @@ class OrderOutboxIT extends AbstractIntegrationTest {
     }
 
     @Test
+    void healthEndpoint_isUpWithoutDetails() throws Exception {
+        mockMvc.perform(get("/actuator/health"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("UP"))
+                .andExpect(jsonPath("$.components").doesNotExist());
+    }
+
+    @Test
     void getUnknownOrder_returns404() throws Exception {
         mockMvc.perform(get("/api/orders/{id}", unknownOrderId()))
                 .andExpect(status().isNotFound())

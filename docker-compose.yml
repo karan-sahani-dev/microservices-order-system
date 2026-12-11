@@ -1,24 +1,52 @@
+# Images CI se: ghcr.io/karan-sahani-dev/<service>:${IMAGE_TAG:-latest}
+# Local build: har service mein "./mvnw -DskipTests package", phir "docker compose build".
+# Start order: mysql/redis/kafka healthy -> kafka-init (topics) -> inventory -> order -> gateway
+
 services:
   notification-service:
-    image: notification-service:day19
+    image: ghcr.io/karan-sahani-dev/notification-service:${IMAGE_TAG:-latest}
+    build: ./notification-service
     environment:
+      SPRING_PROFILES_ACTIVE: prod
       SPRING_KAFKA_BOOTSTRAP_SERVERS: kafka:19092
     depends_on:
-      kafka:
-        condition: service_started
+      kafka-init:
+        condition: service_completed_successfully
+    healthcheck:
+      test: [ "CMD", "curl", "-fsS", "http://localhost:8083/actuator/health" ]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 90s
+      start_interval: 3s
+
   api-gateway:
-    image: api-gateway:day16
+    image: ghcr.io/karan-sahani-dev/api-gateway:${IMAGE_TAG:-latest}
+    build: ./api-gateway
     environment:
+      SPRING_PROFILES_ACTIVE: prod
       ORDER_SERVICE_URL: http://order-service:8081
       INVENTORY_SERVICE_URL: http://inventory-service:8082
     depends_on:
-      - order-service
-      - inventory-service
+      order-service:
+        condition: service_healthy
+      inventory-service:
+        condition: service_healthy
     ports:
       - "127.0.0.1:8080:8080"
+    healthcheck:
+      test: [ "CMD", "curl", "-fsS", "http://localhost:8080/actuator/health" ]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 90s
+      start_interval: 3s
+
   order-service:
-    image: order-service:day20
+    image: ghcr.io/karan-sahani-dev/order-service:${IMAGE_TAG:-latest}
+    build: ./order-service
     environment:
+      SPRING_PROFILES_ACTIVE: prod
       SPRING_DATASOURCE_URL: jdbc:mysql://mysql:3306/order_db
       SPRING_DATASOURCE_USERNAME: order_user
       DB_PASSWORD: "${ORDER_DB_PASSWORD:?Set ORDER_DB_PASSWORD}"
@@ -27,15 +55,25 @@ services:
     depends_on:
       mysql:
         condition: service_healthy
-      kafka:
-        condition: service_started
+      kafka-init:
+        condition: service_completed_successfully
       inventory-service:
-        condition: service_started
+        condition: service_healthy
     ports:
       - "127.0.0.1:8081:8081"
+    healthcheck:
+      test: [ "CMD", "curl", "-fsS", "http://localhost:8081/actuator/health" ]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 90s
+      start_interval: 3s
+
   inventory-service:
-    image: inventory-service:day19
+    image: ghcr.io/karan-sahani-dev/inventory-service:${IMAGE_TAG:-latest}
+    build: ./inventory-service
     environment:
+      SPRING_PROFILES_ACTIVE: prod
       SPRING_DATASOURCE_URL: jdbc:mysql://mysql:3306/inventory_db
       SPRING_DATASOURCE_USERNAME: inventory_user
       INVENTORY_DB_PASSWORD: "${INVENTORY_DB_PASSWORD:?Set INVENTORY_DB_PASSWORD}"
@@ -46,10 +84,18 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
-      kafka:
-        condition: service_started
+      kafka-init:
+        condition: service_completed_successfully
     ports:
       - "127.0.0.1:8082:8082"
+    healthcheck:
+      test: [ "CMD", "curl", "-fsS", "http://localhost:8082/actuator/health" ]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 90s
+      start_interval: 3s
+
   mysql:
     image: mysql:8.4
     environment:
@@ -57,13 +103,18 @@ services:
       MYSQL_DATABASE: inventory_db
       MYSQL_USER: inventory_user
       MYSQL_PASSWORD: "${INVENTORY_DB_PASSWORD:?Set INVENTORY_DB_PASSWORD}"
+      # mysql/init/01-order-db.sh isse order_user banata hai
+      ORDER_DB_PASSWORD: "${ORDER_DB_PASSWORD:?Set ORDER_DB_PASSWORD}"
     volumes:
       - mysql-data:/var/lib/mysql
+      # Sirf khaali volume par chalta hai (naya server); purane volume par kuch nahi karta
+      - ./mysql/init:/docker-entrypoint-initdb.d:ro
     healthcheck:
       test: [ "CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "--silent" ]
       interval: 5s
       timeout: 3s
       retries: 20
+
   kafka:
     image: apache/kafka:4.1.2
     ports:
@@ -88,20 +139,46 @@ services:
       KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
       KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
 
-      # Topics manually create karenge aur data volume mein rakhenge
+      # Topics kafka-init service banata hai; data volume mein rehta hai
       KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
       KAFKA_LOG_DIRS: /var/lib/kafka/data
     volumes:
       - kafka-data:/var/lib/kafka/data
+    healthcheck:
+      test: [ "CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:19092 > /dev/null 2>&1" ]
+      interval: 10s
+      timeout: 15s
+      retries: 10
+      start_period: 30s
+      start_interval: 3s
+
+  # Ek baar chalta hai: saare topics + DLTs (pehle se hon toh skip)
+  kafka-init:
+    image: apache/kafka:4.1.2
+    depends_on:
+      kafka:
+        condition: service_healthy
+    restart: "no"
+    entrypoint: [ "/bin/bash", "-c" ]
+    command:
+      - |
+        set -e
+        for topic in order-placed inventory-reserved inventory-rejected \
+                     order-placed.DLT inventory-reserved.DLT inventory-rejected.DLT; do
+          /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:19092 \
+            --create --if-not-exists --topic "$$topic" --partitions 3 --replication-factor 1
+        done
+        echo "Kafka topics ready"
+
   redis:
-      image: redis:7.4
-      ports:
-        - "127.0.0.1:6379:6379"
-      healthcheck:
-        test: [ "CMD", "redis-cli", "ping" ]
-        interval: 10s
-        timeout: 3s
-        retries: 5
+    image: redis:7.4
+    ports:
+      - "127.0.0.1:6379:6379"
+    healthcheck:
+      test: [ "CMD", "redis-cli", "ping" ]
+      interval: 10s
+      timeout: 3s
+      retries: 5
 
 volumes:
   kafka-data:

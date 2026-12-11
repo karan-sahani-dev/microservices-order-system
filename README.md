@@ -968,3 +968,93 @@ Compose to consistent tags and the GHCR images is part of Days 24–25.
   four publish jobs passed in about 2.5 minutes. Each image has the
   `latest` and `sha-b8fcc91` tags; `api-gateway:sha-b8fcc91` was pulled
   without login and started in about 3 seconds.
+
+## Day 24a — Production Setup: Health, Self-Setup, Flyway, Non-Root Images
+
+Day 24 is split in two. Day 24a makes the stack start correctly on a
+fresh server by itself; Day 24b adds the rejected-order notification,
+outbox cleanup and synchronous Redis cache writes.
+
+### Health checks and startup order
+
+All four services include Spring Boot Actuator and expose only
+`/actuator/health` (status only, no details; other endpoints return
+404). Docker Compose uses it for healthchecks, and Kafka has its own.
+Services start in this order:
+
+```text
+mysql, redis, kafka (healthy)
+  -> kafka-init (creates topics, then exits)
+  -> inventory-service, notification-service (healthy)
+  -> order-service (healthy)
+  -> api-gateway
+```
+
+### A fresh server sets itself up
+
+- **Kafka topics:** the one-shot `kafka-init` service creates all six
+  topics (three main topics and three DLTs, 3 partitions each). Topics
+  that already exist are skipped, so it is safe on every start. The
+  manual topic loop from Day 16 is no longer needed.
+- **Order database:** `mysql/init/01-order-db.sh` creates `order_db` and
+  `order_user`, with the password from `ORDER_DB_PASSWORD`. MySQL runs
+  init scripts only when its data volume is empty, so existing volumes
+  are unaffected. The manual SQL from Day 16 is no longer needed on a
+  new volume.
+
+### Flyway and the prod profile
+
+- order-service and inventory-service manage their tables with Flyway
+  (`src/main/resources/db/migration/V1__initial_schema.sql`). V1 is the
+  exact schema Hibernate had created.
+- Existing databases are baselined at version 1
+  (`spring.flyway.baseline-on-migrate=true`): Flyway records them as up
+  to date and changes nothing. This also applies to the local MySQL used
+  for IDE runs; Flyway adds a `flyway_schema_history` table there on the
+  next start.
+- `application-prod.properties` (enabled in Compose with
+  `SPRING_PROFILES_ACTIVE=prod`): `ddl-auto=validate`, `show-sql=false`,
+  `open-in-view=false`. Hibernate only checks the schema and never
+  changes it.
+- IDE runs without a profile keep `ddl-auto=update` and SQL logging.
+- Integration tests use `ddl-auto=validate` against a Flyway-created
+  database, so CI fails if a migration doesn't match the entities.
+
+### Images
+
+- Every image runs as a non-root `app` user.
+- Compose uses the CI images
+  `ghcr.io/karan-sahani-dev/<service>:${IMAGE_TAG:-latest}`, and each
+  service also has a `build:` section.
+
+```bash
+# Use the images published by CI
+docker compose -p microservices-day16 pull
+docker compose -p microservices-day16 up -d
+
+# Or build locally: package each service, then build with a tag
+./mvnw -DskipTests package          # in each service folder
+IMAGE_TAG=local docker compose -p microservices-day16 build
+IMAGE_TAG=local docker compose -p microservices-day16 up -d
+```
+
+### Verification
+
+- `./mvnw verify` passed for all four services, including new
+  `/actuator/health` tests. Removing a column from a V1 script made
+  startup fail with "Schema validation: missing column", so the check
+  works.
+- **Existing stack** (`microservices-day16` volumes): Flyway baselined
+  both databases with no changes; existing data was intact (product 303
+  at quantity 20, reserved 14); healthchecks controlled the startup
+  order; all services ran as `app` (uid 999); the prod profile was
+  active with no SQL in the logs. Order 15 was CONFIRMED, order 16
+  (999 units) CANCELLED, with notifications.
+- **Fresh stack** (separate project, empty volumes): healthy in 49
+  seconds with no manual steps. All six topics, `order_db`/`order_user`
+  and Flyway V1 in both databases were created automatically. An order
+  for 2 units was CONFIRMED and one for 50 units CANCELLED. The test
+  project and its volumes were then removed.
+- Port 8080 was in use by another local project during testing, so the
+  gateway was tested on port 18080 with a temporary override file; the
+  committed Compose file still uses 8080.

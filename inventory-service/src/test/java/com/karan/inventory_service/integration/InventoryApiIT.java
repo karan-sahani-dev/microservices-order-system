@@ -34,6 +34,14 @@ class InventoryApiIT extends AbstractIntegrationTest {
     }
 
     @Test
+    void healthEndpoint_isUpWithoutDetails() throws Exception {
+        mockMvc.perform(get("/actuator/health"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("UP"))
+                .andExpect(jsonPath("$.components").doesNotExist());
+    }
+
+    @Test
     void getUnknownProduct_returns404() throws Exception {
         mockMvc.perform(get("/api/inventory/{id}", nextId()))
                 .andExpect(status().isNotFound())
