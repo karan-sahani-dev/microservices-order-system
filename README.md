@@ -938,13 +938,15 @@ Each image is tagged:
 - `sha-<short commit>`: fixed, identifies the exact code in the image.
 - `latest`: the newest build from `main`.
 
-New GHCR packages are private by default. To pull one:
+The images are public, so no login is needed to pull them:
 
 ```bash
-# A GitHub personal access token with the read:packages scope
-echo <token> | docker login ghcr.io -u karan-sahani-dev --password-stdin
 docker pull ghcr.io/karan-sahani-dev/order-service:latest
 ```
+
+They contain no passwords; database credentials are supplied through
+environment variables at run time. Package visibility can be changed in
+GitHub under the profile's Packages → package → Package settings.
 
 `docker-compose.yml` still uses the locally built `day…` tags. Moving
 Compose to consistent tags and the GHCR images is part of Days 24–25.
@@ -962,3 +964,7 @@ Compose to consistent tags and the GHCR images is part of Days 24–25.
   runs `./mvnw` and builds the order-service jar.
 - The publish steps run locally: all four jars packaged and all four
   images built; the api-gateway image started in about 3.5 seconds.
+- First run on GitHub (commit `b8fcc91`): all four test jobs and all
+  four publish jobs passed in about 2.5 minutes. Each image has the
+  `latest` and `sha-b8fcc91` tags; `api-gateway:sha-b8fcc91` was pulled
+  without login and started in about 3 seconds.
